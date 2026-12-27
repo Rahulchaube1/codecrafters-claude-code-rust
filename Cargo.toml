@@ -1,0 +1,19 @@
+[package]
+name = "codecrafters-claude-code"
+version = "0.1.0"
+edition = "2021"
+description = "A zero-dependency LLM coding agent (Read/Write/Bash tool loop) in pure Rust"
+
+[lib]
+name = "codecrafters_claude_code"
+path = "src/lib.rs"
+
+[[bin]]
+name = "codecrafters-claude-code"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
