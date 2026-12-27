@@ -172,3 +172,49 @@ fn agent_loop_executes_read_write_bash_and_returns_final_answer() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn skills_discovery_invocation_args_and_stacking() {
+    use codecrafters_claude_code::skills;
+
+    let dir = std::env::temp_dir().join(format!("cc_skills_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let s1 = dir.join(".claude/skills/kestrel");
+    let s2 = dir.join(".claude/skills/jasper");
+    fs::create_dir_all(&s1).unwrap();
+    fs::create_dir_all(&s2).unwrap();
+
+    fs::write(
+        s1.join("SKILL.md"),
+        "---\nname: kestrel\ndescription: First skill.\n---\nRespond with $1 and $ARGUMENTS\n",
+    )
+    .unwrap();
+    fs::write(
+        s2.join("SKILL.md"),
+        "---\nname: jasper\ndescription: Second skill.\ncontext: fork\n---\nSecret word: kumquat\n",
+    )
+    .unwrap();
+
+    let found = skills::discover_skills(&dir);
+    assert_eq!(found.len(), 2);
+
+    let sys = skills::build_skills_system_prompt(&found).unwrap();
+    assert!(sys.contains("- kestrel: First skill."));
+    assert!(sys.contains("- jasper: Second skill."));
+    assert!(!sys.contains("kumquat"));
+
+    let single = skills::resolve_slash_prompt("/kestrel alpha beta", &found).unwrap();
+    assert!(!single.fork_context);
+    assert!(single.prompt_text.contains("Respond with alpha and alpha beta"));
+    assert!(!single.prompt_text.contains("kumquat"));
+
+    let forked = skills::resolve_slash_prompt("/jasper", &found).unwrap();
+    assert!(forked.fork_context);
+    assert!(forked.prompt_text.contains("kumquat"));
+
+    let stacked = skills::resolve_slash_prompt("/kestrel /jasper arg1", &found).unwrap();
+    assert!(stacked.prompt_text.contains("Respond with arg1 and arg1"));
+    assert!(stacked.prompt_text.contains("kumquat"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

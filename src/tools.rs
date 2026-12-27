@@ -112,6 +112,55 @@ pub fn tool_definitions() -> Json {
     ])
 }
 
+/// Optional `Skill` tool schema advertised whenever `.claude/skills` are present.
+pub fn skill_tool_definition() -> Json {
+    Json::obj(vec![
+        ("type", Json::str("function")),
+        (
+            "function",
+            Json::obj(vec![
+                ("name", Json::str("Skill")),
+                (
+                    "description",
+                    Json::str("Invoke a skill by name to load its full instructions"),
+                ),
+                (
+                    "parameters",
+                    Json::obj(vec![
+                        ("type", Json::str("object")),
+                        (
+                            "properties",
+                            Json::obj(vec![
+                                (
+                                    "skill",
+                                    Json::obj(vec![
+                                        ("type", Json::str("string")),
+                                        (
+                                            "description",
+                                            Json::str("The name of the skill to invoke"),
+                                        ),
+                                    ]),
+                                ),
+                                (
+                                    "args",
+                                    Json::obj(vec![
+                                        ("type", Json::str("string")),
+                                        (
+                                            "description",
+                                            Json::str("Optional arguments to pass to the skill"),
+                                        ),
+                                    ]),
+                                ),
+                            ]),
+                        ),
+                        ("required", Json::Array(vec![Json::str("skill")])),
+                    ]),
+                ),
+            ]),
+        ),
+    ])
+}
+
 /// Execute a single tool call by name and JSON arguments string.
 pub fn execute_tool(name: &str, args_json: &str) -> String {
     let args = match json::parse(args_json) {

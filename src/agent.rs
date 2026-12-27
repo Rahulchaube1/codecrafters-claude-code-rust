@@ -1,21 +1,69 @@
+use std::env;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
 use crate::json::{self, Json};
+use crate::skills::{self, Skill};
 use crate::tools;
 
 pub const DEFAULT_MODEL: &str = "anthropic/claude-haiku-4.5";
 pub const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 
-/// Run the multi-turn LLM tool-calling agent loop and return the final assistant text response.
+/// Run the multi-turn LLM tool-calling agent loop (with Skills & forked subagents).
 pub fn run_agent(prompt: &str, api_key: &str, base_url: &str) -> Result<String, String> {
-    let endpoint = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-    let tool_defs = tools::tool_definitions();
+    let cwd = env::current_dir().unwrap_or_else(|_| ".".into());
+    let discovered = skills::discover_skills(&cwd);
 
-    let mut messages = vec![Json::obj(vec![
-        ("role", Json::str("user")),
-        ("content", Json::str(prompt)),
-    ])];
+    let mut messages = Vec::new();
+    if let Some(sys) = skills::build_skills_system_prompt(&discovered) {
+        messages.push(Json::obj(vec![
+            ("role", Json::str("system")),
+            ("content", Json::str(sys)),
+        ]));
+    }
+
+    if let Some(resolved) = skills::resolve_slash_prompt(prompt, &discovered) {
+        if resolved.fork_context {
+            // Run forked skill in an isolated subagent loop with no parent conversation history.
+            return run_loop(
+                vec![Json::obj(vec![
+                    ("role", Json::str("user")),
+                    ("content", Json::str(resolved.prompt_text)),
+                ])],
+                &[],
+                api_key,
+                base_url,
+            );
+        }
+        messages.push(Json::obj(vec![
+            ("role", Json::str("user")),
+            ("content", Json::str(resolved.prompt_text)),
+        ]));
+    } else {
+        messages.push(Json::obj(vec![
+            ("role", Json::str("user")),
+            ("content", Json::str(prompt)),
+        ]));
+    }
+
+    run_loop(messages, &discovered, api_key, base_url)
+}
+
+fn run_loop(
+    mut messages: Vec<Json>,
+    skills: &[Skill],
+    api_key: &str,
+    base_url: &str,
+) -> Result<String, String> {
+    let endpoint = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+    let mut tool_list = match tools::tool_definitions() {
+        Json::Array(arr) => arr,
+        _ => Vec::new(),
+    };
+    if !skills.is_empty() {
+        tool_list.push(tools::skill_tool_definition());
+    }
+    let tool_defs = Json::Array(tool_list);
 
     for _turn in 0..32 {
         let req_body = Json::obj(vec![
@@ -44,7 +92,6 @@ pub fn run_agent(prompt: &str, api_key: &str, base_url: &str) -> Result<String, 
             .filter(|tc| !tc.is_empty());
 
         if let Some(calls) = tool_calls {
-            // Append assistant message with tool_calls to conversation history.
             messages.push(message.clone());
 
             for call in calls {
@@ -59,7 +106,12 @@ pub fn run_agent(prompt: &str, api_key: &str, base_url: &str) -> Result<String, 
                     .and_then(Json::as_str)
                     .unwrap_or("{}");
 
-                let result = tools::execute_tool(name, args_str);
+                let result = if name == "Skill" {
+                    execute_skill_tool(args_str, skills, api_key, base_url)
+                } else {
+                    tools::execute_tool(name, args_str)
+                };
+
                 messages.push(Json::obj(vec![
                     ("role", Json::str("tool")),
                     ("tool_call_id", Json::str(call_id)),
@@ -78,6 +130,43 @@ pub fn run_agent(prompt: &str, api_key: &str, base_url: &str) -> Result<String, 
     }
 
     Err("agent loop exceeded maximum turns".to_string())
+}
+
+fn execute_skill_tool(
+    args_json: &str,
+    skills: &[Skill],
+    api_key: &str,
+    base_url: &str,
+) -> String {
+    let Ok(args) = json::parse(args_json) else {
+        return "Error parsing Skill tool arguments".to_string();
+    };
+    let Some(skill_name) = args.get("skill").and_then(Json::as_str) else {
+        return "Error: missing skill name".to_string();
+    };
+    let skill_args = args.get("args").and_then(Json::as_str).unwrap_or("");
+    let Some(skill) = skills.iter().find(|s| s.name == skill_name) else {
+        return format!("Error: unknown skill '{skill_name}'");
+    };
+
+    let body = skill.render_body(skill_args);
+    if skill.fork_context {
+        // Execute forked skill in a clean isolated subagent loop and return its final answer.
+        match run_loop(
+            vec![Json::obj(vec![
+                ("role", Json::str("user")),
+                ("content", Json::str(body)),
+            ])],
+            &[],
+            api_key,
+            base_url,
+        ) {
+            Ok(out) => out,
+            Err(e) => format!("Subagent error: {e}"),
+        }
+    } else {
+        body
+    }
 }
 
 fn post_json(url: &str, api_key: &str, body: &str) -> Result<String, String> {
