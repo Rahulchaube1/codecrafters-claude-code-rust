@@ -14,7 +14,7 @@ pub const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 pub fn run_agent(prompt: &str, api_key: &str, base_url: &str) -> Result<String, String> {
     let cwd = env::current_dir().unwrap_or_else(|_| ".".into());
     let discovered = skills::discover_skills(&cwd);
-    let mut lsp_mgr = LspManager::from_workspace(&cwd);
+    let mut lsp_mgr = LspManager::from_environment(&cwd);
 
     let mut messages = Vec::new();
     if let Some(sys) = skills::build_skills_system_prompt(&discovered) {
@@ -72,6 +72,25 @@ fn run_loop(
     let tool_defs = Json::Array(tool_list);
 
     for _turn in 0..32 {
+        // Before each model request, poll queued LSP diagnostics and append to the latest tool result.
+        if let Some(diag_text) = lsp_mgr.poll_new_diagnostics() {
+            if let Some(Json::Object(last_msg)) = messages.last_mut() {
+                if last_msg.get("role").and_then(Json::as_str) == Some("tool") {
+                    let existing = last_msg
+                        .get("content")
+                        .and_then(Json::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let combined = if existing.is_empty() {
+                        diag_text
+                    } else {
+                        format!("{existing}\n\n{diag_text}")
+                    };
+                    last_msg.insert("content".to_string(), Json::str(combined));
+                }
+            }
+        }
+
         let req_body = Json::obj(vec![
             ("model", Json::str(DEFAULT_MODEL)),
             ("messages", Json::Array(messages.clone())),
@@ -116,18 +135,14 @@ fn run_loop(
                     "Skill" => execute_skill_tool(args_str, skills, lsp_mgr, api_key, base_url),
                     "LSP" => lsp_mgr.execute_lsp_tool(args_str),
                     "Write" => {
-                        let mut out = tools::execute_tool(name, args_str);
+                        let out = tools::execute_tool(name, args_str);
                         if lsp_mgr.is_enabled() {
                             if let Ok(parsed) = json::parse(args_str) {
                                 if let (Some(fp), Some(content)) = (
                                     parsed.get("file_path").and_then(Json::as_str),
                                     parsed.get("content").and_then(Json::as_str),
                                 ) {
-                                    let diags = lsp_mgr.on_file_written(fp, content);
-                                    if !diags.is_empty() {
-                                        out.push_str("\nLSP Diagnostics:\n");
-                                        out.push_str(&diags);
-                                    }
+                                    lsp_mgr.on_file_written(fp, content);
                                 }
                             }
                         }
