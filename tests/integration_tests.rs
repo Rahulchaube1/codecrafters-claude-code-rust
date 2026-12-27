@@ -186,7 +186,7 @@ fn skills_discovery_invocation_args_and_stacking() {
 
     fs::write(
         s1.join("SKILL.md"),
-        "---\nname: kestrel\ndescription: First skill.\n---\nRespond with $1 and $ARGUMENTS\n",
+        "---\nname: kestrel\ndescription: First skill.\n---\nRespond with $1 $0 and $ARGUMENTS\n",
     )
     .unwrap();
     fs::write(
@@ -205,15 +205,15 @@ fn skills_discovery_invocation_args_and_stacking() {
 
     let single = skills::resolve_slash_prompt("/kestrel alpha beta", &found).unwrap();
     assert!(!single.fork_context);
-    assert!(single.prompt_text.contains("Respond with alpha and alpha beta"));
+    assert!(single.prompt_text.contains("Respond with beta alpha and alpha beta"));
     assert!(!single.prompt_text.contains("kumquat"));
 
     let forked = skills::resolve_slash_prompt("/jasper", &found).unwrap();
     assert!(forked.fork_context);
     assert!(forked.prompt_text.contains("kumquat"));
 
-    let stacked = skills::resolve_slash_prompt("/kestrel /jasper arg1", &found).unwrap();
-    assert!(stacked.prompt_text.contains("Respond with arg1 and arg1"));
+    let stacked = skills::resolve_slash_prompt("/kestrel /jasper arg0 arg1", &found).unwrap();
+    assert!(stacked.prompt_text.contains("Respond with arg1 arg0 and arg0 arg1"));
     assert!(stacked.prompt_text.contains("kumquat"));
 
     let _ = fs::remove_dir_all(&dir);

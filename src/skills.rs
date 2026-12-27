@@ -19,14 +19,14 @@ impl Skill {
 
         let positional: Vec<&str> = args_str.split_whitespace().collect();
         let has_placeholder = rendered.contains("$ARGUMENTS")
-            || (1..=9).any(|i| rendered.contains(&format!("${i}")));
+            || (0..=9).any(|i| rendered.contains(&format!("${i}")));
 
         for (idx, val) in positional.iter().enumerate() {
             rendered = rendered.replace(&format!("$ARGUMENTS[{idx}]"), val);
         }
         rendered = rendered.replace("$ARGUMENTS", args_str);
-        for (idx, val) in positional.iter().enumerate().take(9) {
-            rendered = rendered.replace(&format!("${}", idx + 1), val);
+        for (idx, val) in positional.iter().enumerate().take(10) {
+            rendered = rendered.replace(&format!("${idx}"), val);
         }
 
         if !args_str.is_empty() && !has_placeholder {
