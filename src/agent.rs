@@ -3,16 +3,18 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 use crate::json::{self, Json};
+use crate::lsp::{self, LspManager};
 use crate::skills::{self, Skill};
 use crate::tools;
 
 pub const DEFAULT_MODEL: &str = "anthropic/claude-haiku-4.5";
 pub const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 
-/// Run the multi-turn LLM tool-calling agent loop (with Skills & forked subagents).
+/// Run the multi-turn LLM tool-calling agent loop (with Skills, forked subagents, and LSP).
 pub fn run_agent(prompt: &str, api_key: &str, base_url: &str) -> Result<String, String> {
     let cwd = env::current_dir().unwrap_or_else(|_| ".".into());
     let discovered = skills::discover_skills(&cwd);
+    let mut lsp_mgr = LspManager::from_workspace(&cwd);
 
     let mut messages = Vec::new();
     if let Some(sys) = skills::build_skills_system_prompt(&discovered) {
@@ -24,13 +26,13 @@ pub fn run_agent(prompt: &str, api_key: &str, base_url: &str) -> Result<String, 
 
     if let Some(resolved) = skills::resolve_slash_prompt(prompt, &discovered) {
         if resolved.fork_context {
-            // Run forked skill in an isolated subagent loop with no parent conversation history.
             return run_loop(
                 vec![Json::obj(vec![
                     ("role", Json::str("user")),
                     ("content", Json::str(resolved.prompt_text)),
                 ])],
                 &[],
+                &mut lsp_mgr,
                 api_key,
                 base_url,
             );
@@ -46,12 +48,13 @@ pub fn run_agent(prompt: &str, api_key: &str, base_url: &str) -> Result<String, 
         ]));
     }
 
-    run_loop(messages, &discovered, api_key, base_url)
+    run_loop(messages, &discovered, &mut lsp_mgr, api_key, base_url)
 }
 
 fn run_loop(
     mut messages: Vec<Json>,
     skills: &[Skill],
+    lsp_mgr: &mut LspManager,
     api_key: &str,
     base_url: &str,
 ) -> Result<String, String> {
@@ -62,6 +65,9 @@ fn run_loop(
     };
     if !skills.is_empty() {
         tool_list.push(tools::skill_tool_definition());
+    }
+    if lsp_mgr.is_enabled() {
+        tool_list.push(lsp::lsp_tool_definition());
     }
     let tool_defs = Json::Array(tool_list);
 
@@ -106,10 +112,28 @@ fn run_loop(
                     .and_then(Json::as_str)
                     .unwrap_or("{}");
 
-                let result = if name == "Skill" {
-                    execute_skill_tool(args_str, skills, api_key, base_url)
-                } else {
-                    tools::execute_tool(name, args_str)
+                let result = match name {
+                    "Skill" => execute_skill_tool(args_str, skills, lsp_mgr, api_key, base_url),
+                    "LSP" => lsp_mgr.execute_lsp_tool(args_str),
+                    "Write" => {
+                        let mut out = tools::execute_tool(name, args_str);
+                        if lsp_mgr.is_enabled() {
+                            if let Ok(parsed) = json::parse(args_str) {
+                                if let (Some(fp), Some(content)) = (
+                                    parsed.get("file_path").and_then(Json::as_str),
+                                    parsed.get("content").and_then(Json::as_str),
+                                ) {
+                                    let diags = lsp_mgr.on_file_written(fp, content);
+                                    if !diags.is_empty() {
+                                        out.push_str("\nLSP Diagnostics:\n");
+                                        out.push_str(&diags);
+                                    }
+                                }
+                            }
+                        }
+                        out
+                    }
+                    _ => tools::execute_tool(name, args_str),
                 };
 
                 messages.push(Json::obj(vec![
@@ -135,6 +159,7 @@ fn run_loop(
 fn execute_skill_tool(
     args_json: &str,
     skills: &[Skill],
+    lsp_mgr: &mut LspManager,
     api_key: &str,
     base_url: &str,
 ) -> String {
@@ -151,13 +176,13 @@ fn execute_skill_tool(
 
     let body = skill.render_body(skill_args);
     if skill.fork_context {
-        // Execute forked skill in a clean isolated subagent loop and return its final answer.
         match run_loop(
             vec![Json::obj(vec![
                 ("role", Json::str("user")),
                 ("content", Json::str(body)),
             ])],
             &[],
+            lsp_mgr,
             api_key,
             base_url,
         ) {
